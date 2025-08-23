@@ -1,5 +1,6 @@
 # Clone script
 git clone https://github.com/armanridho/ultimate-recon-script
+
 cd ultimate-recon-script
 
 # Setup direktori
@@ -9,6 +10,8 @@ mkdir -p config wordlists
 curl -s https://raw.githubusercontent.com/projectdiscovery/dnsx/main/scripts/resolvers.txt -o config/resolvers.txt
 
 # Set environment variables (edit ~/.bashrc atau ~/.zshrc)
+
+```
 export PDCP_API_KEY="your_pdcp_key"
 export SHODAN_API_KEY="your_shodan_key"
 export CENSYS_API_ID="your_censys_id"
