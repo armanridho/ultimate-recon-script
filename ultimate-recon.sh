@@ -5,7 +5,7 @@
 # ==============================================================================
 #
 # Author: Jules
-# Version: 5.0 (Hybrid)
+# Version: 5.1
 #
 # This script combines a robust, configurable framework with a comprehensive
 # reconnaissance workflow, leveraging the best of both worlds.
@@ -16,6 +16,17 @@
 # Usage: sudo ./ultimate-recon.sh <domain.com>
 #
 # ------------------------------------------------------------------------------
+
+# --- ENVIRONMENT SETUP ---
+# Set a sane default PATH to ensure core utilities are found, especially under sudo.
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# Intelligently find the user's home directory, even when run with sudo.
+if [ -n "$SUDO_USER" ]; then
+    export USER_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+else
+    export USER_HOME=$HOME
+fi
 
 # --- PRE-FLIGHT CHECKS ---
 # Check if running as root
@@ -43,11 +54,12 @@ fi
 # --- GLOBAL VARIABLES ---
 TARGET_DOMAIN="$1"
 RECON_START_TIME=$(date +%Y%m%d_%H%M%S)
-# Use eval to resolve $HOME from config.sh correctly
+# Use eval to resolve potential tilde (~) in the path from config.sh
 OUTPUT_BASE_DIR_EVAL=$(eval echo "$OUTPUT_BASE_DIR")
 OUTPUT_DIR="$OUTPUT_BASE_DIR_EVAL/$TARGET_DOMAIN/recon_$RECON_START_TIME"
 
 # Ensure the logs directory exists before defining log file paths
+# This command will now be found because we set the PATH.
 mkdir -p "$OUTPUT_DIR/logs"
 LOG_SUCCESS="$OUTPUT_DIR/logs/success.log"
 LOG_ERROR="$OUTPUT_DIR/logs/error.log"
@@ -285,7 +297,7 @@ phase_network_scanning() {
     fi
     
     run_command "cat $dns_dir/resolved_ips.txt | naabu $NAABU_FLAGS -o $out_dir/naabu_top_ports.txt" "Top ports scan"
-    
+
     # Full port scan on a small subset of IPs
     # run_command "cat $dns_dir/resolved_ips.txt | head -10 | naabu -p- -silent -o $out_dir/naabu_full_scan.txt" "Full port scan (Top 10 IPs)"
 
@@ -338,7 +350,7 @@ phase_generate_report() {
 # --- MAIN EXECUTION FLOW ---
 main() {
     START_TIME=$(date +%s)
-    log "Ultimate Reconnaissance Script v5.0"
+    log "Ultimate Reconnaissance Script v5.1"
     info "Starting scan for target: $TARGET_DOMAIN"
     
     if ! check_required_tools; then

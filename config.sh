@@ -15,9 +15,13 @@ export GITHUB_TOKEN=""
 export PDCP_API_KEY="" # ProjectDiscovery Cloud Platform API Key
 
 # --- SYSTEM & PATHS ---
+# Use USER_HOME if set by the main script, otherwise fall back to HOME.
+# This makes the script sudo-proof.
+_HOME=\${USER_HOME:-\$HOME}
+
 # Path to the Go binary directory.
-export GOBIN="\$HOME/go/bin"
-# Add Go binary to the PATH
+export GOBIN="\$_HOME/go/bin"
+# Add Go binary to the PATH (the main script already set a base PATH)
 export PATH="\$PATH:/usr/local/go/bin:\$GOBIN"
 
 # --- WORDLISTS ---
@@ -53,5 +57,5 @@ KATANA_FLAGS="-silent -depth 2 -jc"
 # --- OUTPUT ---
 # The base directory for all output files.
 # The script will create subdirectories within this base directory.
-# Example: /root/recon/domain.com/recon_2023-10-27_10-30-00/
-OUTPUT_BASE_DIR="\$HOME/recon"
+# Example: /home/user/recon/domain.com/recon_2023-10-27_10-30-00/
+OUTPUT_BASE_DIR="\$_HOME/recon"
