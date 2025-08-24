@@ -1,114 +1,105 @@
-# Clone script
-git clone https://github.com/armanridho/ultimate-recon-script
+# Ultimate Recon Script v4.0
 
-cd ultimate-recon-script
+Skrip ini adalah sebuah *workflow* otomasi untuk melakukan pengintaian (reconnaissance) keamanan siber yang komprehensif terhadap sebuah domain target. Didesain untuk menjadi modular, dapat dikonfigurasi, dan efisien, skrip ini mengintegrasikan berbagai *tools* *open-source* terbaik untuk mengumpulkan informasi secara mendalam dan terstruktur.
 
-# Setup direktori
-mkdir -p config wordlists
+## Tujuan
 
-# Download resolvers
-curl -s https://raw.githubusercontent.com/projectdiscovery/dnsx/main/scripts/resolvers.txt -o config/resolvers.txt
+Tujuan utama dari skrip ini adalah untuk mengotomatisasi proses pengintaian awal yang seringkali memakan waktu, sehingga para profesional keamanan (seperti *pentesters* dan *bug bounty hunters*) dapat fokus pada fase eksploitasi dan analisis yang lebih mendalam.
 
-# Set environment variables (edit ~/.bashrc atau ~/.zshrc)
+## Fitur Utama
 
-```
-export PDCP_API_KEY="your_pdcp_key"
-export SHODAN_API_KEY="your_shodan_key"
-export CENSYS_API_ID="your_censys_id"
-export CENSYS_API_SECRET="your_censys_secret"
-export FOFA_EMAIL="your_fofa_email"
-export FOFA_KEY="your_fofa_key"
-```
+- **Konfigurasi Eksternal**: Semua pengaturan (API keys, path wordlists, parameter tools) dipisahkan dalam file `config.sh`, sehingga mudah untuk dikelola.
+- **Alur Kerja Komprehensif**: Melakukan pemindaian dari A sampai Z, mulai dari penemuan subdomain, analisis DNS, *port scanning*, hingga pemindaian kerentanan.
+- **Logging Terstruktur**: Memisahkan log keberhasilan dan kegagalan, memudahkan proses *debugging* jika terjadi masalah.
+- **Output Terorganisir**: Hasil pemindaian disimpan dalam struktur direktori yang rapi (`TARGET_DOMAIN/recon_DATE/tool_output.txt`), sehingga mudah untuk dianalisis.
+- **Laporan Otomatis**: Menghasilkan laporan akhir dalam format Markdown yang merangkum semua temuan penting.
+- **Penanganan Error**: Didesain untuk menangani kegagalan pada salah satu *tool* tanpa menghentikan keseluruhan proses.
 
-### 2. Install Dependencies
+## Tools yang Digunakan
 
+Skrip ini mengintegrasikan *suite* dari ProjectDiscovery dan *tools* populer lainnya:
+
+- **Subdomain Enumeration**:
+  - `subfinder`: Penemuan subdomain pasif.
+  - `assetfinder`: Penemuan aset terkait domain.
+  - `chaos-client`: Mengambil data subdomain dari ProjectDiscovery Chaos.
+  - `shuffledns`: *Brute-force* DNS untuk menemukan lebih banyak subdomain.
+- **DNS Resolution**:
+  - `dnsx`: Melakukan resolusi DNS dan analisis record.
+- **HTTP Probing & Analysis**:
+  - `httpx`: Memeriksa host mana yang memiliki layanan web aktif dan mengidentifikasi teknologi yang digunakan.
+  - `tlsx`: Menganalisis konfigurasi TLS/SSL.
+- **Content Discovery**:
+  - `katana`: *Web crawler* untuk menemukan *endpoints* dan URL.
+  - `gau` (*getallurls*): Mengambil URL yang diketahui dari berbagai sumber online.
+- **Vulnerability Scanning**:
+  - `nuclei`: Pemindai kerentanan berbasis template yang cepat dan dapat disesuaikan.
+- **Network Scanning**:
+  - `naabu`: Pemindai port yang cepat dan efisien.
+- **Infrastructure Mapping**:
+  - `asnmap`: Memetakan ASN (Autonomous System Number) dari target.
+  - `mapcidr`: Utilitas untuk bekerja dengan rentang CIDR.
+  -`cdncheck`: Mendeteksi apakah target menggunakan CDN.
+
+## Manfaat
+
+1.  **Efisiensi Waktu**: Mengurangi waktu yang dihabiskan untuk tugas-tugas repetitif dalam fase pengintaian.
+2.  **Kelengkapan Data**: Memastikan tidak ada celah dalam proses *recon*, semua area potensial dari target akan dipindai.
+3.  **Konsistensi**: Menghasilkan output yang konsisten dan terstruktur setiap kali dijalankan.
+4.  **Kemudahan Penggunaan**: Cukup dengan satu perintah (`sudo ./ultimate-recon.sh domain.com`), seluruh proses berjalan secara otomatis.
+5.  **Fleksibilitas**: Mudah untuk dimodifikasi atau diperluas dengan *tools* atau teknik baru sesuai kebutuhan.
+
+## Instalasi
+
+1.  **Clone Repositori**:
+    ```bash
+    git clone <repository_url>
+    cd <repository_directory>
+    ```
+
+2.  **Install Go**:
+    Pastikan Anda telah menginstal Go (versi 1.18 atau lebih baru). Anda dapat mengunduhnya dari [situs resmi Go](https://golang.org/dl/).
+
+3.  **Install Dependencies**:
+    Jalankan skrip instalasi untuk mengunduh semua *tools* yang dibutuhkan.
+    ```bash
+    chmod +x install-dependencies.sh
+    ./install-dependencies.sh
+    ```
+    Pastikan direktori `~/go/bin` ada di dalam `PATH` Anda.
+
+## Konfigurasi
+
+Sebelum menjalankan skrip, Anda perlu membuat file `config.sh`.
 ```bash
-#!/bin/bash
-# install-dependencies.sh
-
-# Install ProjectDiscovery tools
-go install -v github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest
-go install -v github.com/projectdiscovery/httpx/cmd/httpx@latest
-go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest
-go install -v github.com/projectdiscovery/naabu/v2/cmd/naabu@latest
-go install -v github.com/projectdiscovery/dnsx/cmd/dnsx@latest
-go install -v github.com/projectdiscovery/katana/cmd/katana@latest
-go install -v github.com/projectdiscovery/tlsx/cmd/tlsx@latest
-go install -v github.com/projectdiscovery/mapcidr/cmd/mapcidr@latest
-go install -v github.com/projectdiscovery/shuffledns/cmd/shuffledns@latest
-go install -v github.com/projectdiscovery/asnmap/cmd/asnmap@latest
-go install -v github.com/projectdiscovery/interactsh/cmd/interactsh-client@latest
-go install -v github.com/projectdiscovery/uncover/cmd/uncover@latest
-go install -v github.com/projectdiscovery/cdncheck/cmd/cdncheck@latest
-go install -v github.com/projectdiscovery/chaos-client/cmd/chaos@latest
-go install -v github.com/projectdiscovery/cvemap/cmd/vulnx@latest
-go install -v github.com/projectdiscovery/urlfinder/cmd/urlfinder@latest
-go install -v github.com/projectdiscovery/tldfinder/cmd/tldfinder@latest
-go install -v github.com/projectdiscovery/aix/cmd/aix@latest
+cp config.sh.example config.sh
+nano config.sh
 ```
+-   Isi `PDCP_API_KEY` jika Anda memiliki kunci API ProjectDiscovery.
+-   Pastikan path `WORDLISTS` sudah benar sesuai dengan lokasi di sistem Anda.
 
-### 3. Jalankan Script
+Saya akan membuatkan file `config.sh.example` untuk memudahkan.
 
+## Penggunaan
+
+Jalankan skrip dengan hak akses `sudo` dan berikan nama domain sebagai argumen:
 ```bash
-# Berikan permission executable
 chmod +x ultimate-recon.sh
-chmod +x install-dependencies.sh
-
-# Install dependencies terlebih dahulu
-./install-dependencies.sh
-
-# Jalankan recon
-./ultimate-recon.sh example.com
-
-# Atau dengan environment variables khusus
-LOG_DIR=/path/to/logs OUTPUT_DIR=/path/to/output ./ultimate-recon.sh example.com
+sudo ./ultimate-recon.sh example.com
 ```
 
-## Fitur Script
+## Struktur Output
 
-### ✅ **Komprehensif**
-- Mengintegrasikan 20+ tools ProjectDiscovery
-- Pipeline otomatis dari subdomain enumeration sampai vulnerability assessment
-
-### ✅ **Error Handling**
-- `set -euo pipefail` untuk strict error handling
-- Logging terpisah untuk setiap tool
-- Continue on error untuk proses independen
-
-### ✅ **Konfigurasi Fleksibel**
-- Environment variables untuk API keys
-- Direktori yang dapat dikustomisasi
-- Wordlists yang dapat diunduh otomatis
-
-### ✅ **Reporting**
-- Generate laporan Markdown otomatis
-- Executive summary dan detailed findings
-- Recommendations berdasarkan hasil scan
-
-### ✅ **Modular Design**
-- Fungsi terpisah untuk setiap tahap recon
-- Mudah untuk dimodifikasi dan dikembangkan
-
-## Catatan Penting
-
-1. **API Keys**: Pastikan mengatur API keys yang diperlukan di environment variables
-2. **Resources**: Script ini membutuhkan resources yang cukup besar (CPU, RAM, bandwidth)
-3. **Legal**: Gunakan hanya pada target yang memiliki izin untuk di-test
-4. **Rate Limiting**: Beberapa tools memiliki rate limiting, pertimbangkan untuk menggunakan delay
-
-## Optimasi
-
-Untuk target yang besar, pertimbangkan untuk:
-
-```bash
-# Batasi concurrent processes
-export NUM_THREADS=50
-
-# Gunakan rate limiting
-export RATE_LIMIT=100
-
-# Split target besar
-mapcidr -cidr 192.168.0.0/16 -sbh 1000 | xargs -I {} ./ultimate-recon.sh {}
+Hasil pemindaian akan disimpan di dalam direktori `~/recon/TARGET_DOMAIN/recon_YYYYMMDD_HHMMSS/`. Strukturnya adalah sebagai berikut:
 ```
-
-Script ini memberikan dasar yang kuat untuk pipeline recon yang komprehensif dan dapat dikustomisasi sesuai kebutuhan spesifik.
+.
+├── http/
+├── logs/
+│   ├── error.log
+│   └── success.log
+├── network/
+├── report/
+│   └── recon_report.md
+├── subdomains/
+└── vulnerabilities/
+```
