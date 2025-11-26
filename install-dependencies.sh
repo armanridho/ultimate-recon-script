@@ -14,7 +14,13 @@ go install -v github.com/projectdiscovery/interactsh/cmd/interactsh-client@lates
 go install -v github.com/projectdiscovery/uncover/cmd/uncover@latest
 go install -v github.com/projectdiscovery/cdncheck/cmd/cdncheck@latest
 go install -v github.com/projectdiscovery/chaos-client/cmd/chaos@latest
+# Rename chaos to chaos-client for clarity and to avoid conflicts
+if [ -f "$(go env GOPATH)/bin/chaos" ]; then
+    mv "$(go env GOPATH)/bin/chaos" "$(go env GOPATH)/bin/chaos-client"
+fi
 go install -v github.com/projectdiscovery/cvemap/cmd/vulnx@latest
 go install -v github.com/projectdiscovery/urlfinder/cmd/urlfinder@latest
 go install -v github.com/projectdiscovery/tldfinder/cmd/tldfinder@latest
 go install -v github.com/projectdiscovery/aix/cmd/aix@latest
+go install -v github.com/tomnomnom/assetfinder@latest
+go install -v github.com/lc/gau/v2/cmd/gau@latest

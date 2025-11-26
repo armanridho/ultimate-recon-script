@@ -1,56 +1,80 @@
 #!/bin/bash
-# Ultimate Reconnaissance Workflow v3.0
-# Enhanced with ProjectDiscovery Tools Integration
-# Designed to run with sudo privileges
+#
+# ==============================================================================
+#                             Ultimate Recon Script
+# ==============================================================================
+#
+# Author: Jules
+# Version: 5.1
+#
+# This script combines a robust, configurable framework with a comprehensive
+# reconnaissance workflow, leveraging the best of both worlds.
+#
+# It automates the entire recon process, from discovery to vulnerability
+# scanning, and generates a detailed report.
+#
+# Usage: sudo ./ultimate-recon.sh <domain.com>
+#
+# ------------------------------------------------------------------------------
 
+# --- ENVIRONMENT SETUP ---
+# Set a sane default PATH to ensure core utilities are found, especially under sudo.
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# Intelligently find the user's home directory, even when run with sudo.
+if [ -n "$SUDO_USER" ]; then
+    export USER_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+else
+    export USER_HOME=$HOME
+fi
+
+# --- PRE-FLIGHT CHECKS ---
 # Check if running as root
 if [ "$EUID" -ne 0 ]; then
     echo "This script requires sudo privileges. Please run with:"
-    echo "sudo ./ultimate-recon.sh"
+    echo "sudo ./ultimate-recon.sh <domain.com>"
     exit 1
 fi
 
-# Configuration
-TARGET_DOMAIN="example.com"
-OUTPUT_DIR="recon_$(date +%Y%m%d_%H%M%S)"
-TOR_PROXY="socks5://127.0.0.1:9050"
-THREADS=50
-TIMEOUT=120
-MAX_RETRIES=1
-export PDCP_API_KEY=""
+# --- CONFIGURATION ---
+# Load the configuration file.
+if [ -f "config.sh" ]; then
+    source "config.sh"
+else
+    echo "Error: config.sh not found. Please create it from the template."
+    exit 1
+fi
 
-# Add Go binary paths to PATH
-export PATH="$PATH:/usr/local/go/bin:/root/go/bin:/root/.pdtm/go/bin"
-export GOPATH="/root/go"
-export HOME="/root"
+# Check for target domain as a command-line argument.
+if [ -z "$1" ]; then
+    echo "Usage: sudo ./ultimate-recon.sh <domain.com>"
+    exit 1
+fi
 
-# Wordlists
-SUBDOMAIN_WORDLIST="/usr/share/wordlists/seclists/Discovery/DNS/subdomains-top1million-5000.txt"
-DIRECTORY_WORDLIST="/usr/share/wordlists/seclists/Discovery/Web-Content/common.txt"
-PARAM_WORDLIST="/usr/share/wordlists/seclists/Discovery/Web-Content/burp-parameter-names.txt"
+# --- GLOBAL VARIABLES ---
+TARGET_DOMAIN="$1"
+RECON_START_TIME=$(date +%Y%m%d_%H%M%S)
+# Use eval to resolve potential tilde (~) in the path from config.sh
+OUTPUT_BASE_DIR_EVAL=$(eval echo "$OUTPUT_BASE_DIR")
+OUTPUT_DIR="$OUTPUT_BASE_DIR_EVAL/$TARGET_DOMAIN/recon_$RECON_START_TIME"
 
-# DNSX specific configurations
-DNSX_RESOLVERS="/root/lists/resolvers.txt"
-DNSX_WORDLIST="/usr/share/wordlists/seclists/Discovery/DNS/subdomains-top1million-20000.txt"
+# Ensure the logs directory exists before defining log file paths
+# This command will now be found because we set the PATH.
+mkdir -p "$OUTPUT_DIR/logs"
+LOG_SUCCESS="$OUTPUT_DIR/logs/success.log"
+LOG_ERROR="$OUTPUT_DIR/logs/error.log"
 
-# Nuclei specific configurations
-NUCLEI_SEVERITY="high,critical"
-NUCLEI_RATE_LIMIT=30
-NUCLEI_TIMEOUT=15
-NUCLEI_RETRIES=1
+INTERRUPTED=false
+declare -A TOOL_PATHS
 
-# Colors
+# --- COLORS ---
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 
-# Global variables
-INTERRUPTED=false
-declare -A TOOL_PATHS
-
-# Functions
+# --- HELPER FUNCTIONS ---
 log() { echo -e "${GREEN}[+]${NC} $1"; }
 warn() { echo -e "${YELLOW}[!]${NC} $1"; }
 error() { echo -e "${RED}[-]${NC} $1"; }
@@ -64,390 +88,290 @@ handle_interrupt() {
     cleanup
     exit 1
 }
-
 trap handle_interrupt INT TERM
 
 cleanup() {
-    info "Cleaning up processes..."
+    info "Cleaning up running processes..."
     pkill -P $$ 2>/dev/null
 }
 
+# Check if a tool is installed and in the PATH.
 check_tool() {
     local tool=$1
     if command -v "$tool" &> /dev/null; then
         TOOL_PATHS[$tool]=$(command -v "$tool")
         return 0
     fi
-    
-    # Check common locations
-    local locations=(
-        "/usr/local/bin/$tool"
-        "/usr/bin/$tool"
-        "/bin/$tool"
-        "/snap/bin/$tool"
-        "/root/go/bin/$tool"
-        "/root/.pdtm/go/bin/$tool"
-    )
-    
-    for location in "${locations[@]}"; do
-        if [ -f "$location" ] && [ -x "$location" ]; then
-            TOOL_PATHS[$tool]="$location"
-            export PATH="$PATH:$(dirname "$location")"
-            return 0
-        fi
-    done
-    
-    warn "$tool not found."
+    warn "$tool not found. Please ensure it is installed and in your PATH."
     return 1
 }
 
+# A robust command runner with logging.
 run_command() {
     local cmd="$1"
     local description="$2"
     local output_file="$3"
-    
+
     if [ "$INTERRUPTED" = true ]; then
         return 1
     fi
-    
+
     info "$description"
     
+    # Create a temporary file to store stderr
+    local stderr_file=$(mktemp)
+
+    # Execute command and handle logs
+    # Using eval to correctly handle commands with quotes and variables
     if [ -n "$output_file" ]; then
-        timeout $TIMEOUT bash -c "$cmd" > "logs/$output_file" 2>&1
+        eval "$cmd" > "$output_file" 2> "$stderr_file"
     else
-        timeout $TIMEOUT bash -c "$cmd"
+        eval "$cmd" >> "$LOG_SUCCESS" 2> "$stderr_file"
     fi
-    
+
     local exit_code=$?
-    if [ $exit_code -eq 124 ]; then
-        warn "Command timed out: $cmd"
-    elif [ $exit_code -ne 0 ]; then
-        warn "Command failed with exit code $exit_code: $cmd"
+    if [ $exit_code -ne 0 ]; then
+        warn "Command failed with exit code $exit_code for: $description"
+        echo -e "----------------------------------------" >> "$LOG_ERROR"
+        echo "Timestamp: $(date)" >> "$LOG_ERROR"
+        echo "Phase: $description" >> "$LOG_ERROR"
+        echo "Command: $cmd" >> "$LOG_ERROR"
+        echo "Exit Code: $exit_code" >> "$LOG_ERROR"
+        echo "Stderr:" >> "$LOG_ERROR"
+        cat "$stderr_file" >> "$LOG_ERROR"
+        echo -e "----------------------------------------\n" >> "$LOG_ERROR"
+    else
+        echo "[$(date)] ${description}: SUCCESS" >> "$LOG_SUCCESS"
     fi
-    
+
+    rm "$stderr_file"
     return $exit_code
 }
 
+# Check for all required tools before starting.
 check_required_tools() {
     info "Checking for required tools..."
-    
-    local tools=("subfinder" "dnsx" "httpx" "nuclei" "katana" "naabu" "chaos" "interactsh-client" "cdncheck" "asnmap" "tlsx" "mapcidr" "uncover")
+    # Merged list of tools from both scripts
+    local tools=("subfinder" "assetfinder" "chaos-client" "dnsx" "shuffledns" "httpx" "tlsx" "katana" "gau" "nuclei" "naabu" "asnmap" "mapcidr" "cdncheck" "uncover" "jq")
     local missing_tools=()
     
+    if ! command -v go &> /dev/null; then
+        error "Go is not installed. Please install Go (version 1.18+) to continue."
+        return 1
+    fi
+
     for tool in "${tools[@]}"; do
         if ! check_tool "$tool"; then
             missing_tools+=("$tool")
         fi
     done
-    
+
     if [ ${#missing_tools[@]} -gt 0 ]; then
         error "Missing tools: ${missing_tools[*]}"
+        info "Please run the './install-dependencies.sh' script to install them."
         return 1
     fi
-    
-    log "All required tools are available"
-    return 0
+
+    log "All required tools are available."
 }
 
+# Set up the directory structure for the scan.
 setup_directories() {
-    mkdir -p $OUTPUT_DIR
-    cd $OUTPUT_DIR
-    mkdir -p logs wordlists config
+    info "Setting up output directories..."
+    mkdir -p "$OUTPUT_DIR"/{subdomains,dns,http,content,vulns,network,report,logs}
+    log "Output directory created at: $OUTPUT_DIR"
 }
 
-setup_dnsx_resolvers() {
-    info "Setting up DNS resolvers..."
+# --- RECONNAISSANCE PHASES ---
+
+phase_subdomain_discovery() {
+    info "=== PHASE 1: SUBDOMAIN DISCOVERY ==="
+    local out_dir="$OUTPUT_DIR/subdomains"
     
-    if [ ! -f "$DNSX_RESOLVERS" ]; then
-        cat > "$DNSX_RESOLVERS" << EOF
-1.1.1.1
-8.8.8.8
-9.9.9.9
-1.0.0.1
-8.8.4.4
-208.67.222.222
-208.67.220.220
-EOF
-    fi
+    run_command "subfinder -d $TARGET_DOMAIN $SUBFINDER_FLAGS -o $out_dir/subfinder.txt" "Subfinder (Passive)"
+    run_command "assetfinder --subs-only $TARGET_DOMAIN > $out_dir/assetfinder.txt" "Assetfinder (Passive)"
+    run_command "chaos-client -d $TARGET_DOMAIN -silent -o $out_dir/chaos.txt" "Chaos (Passive)"
+    
+    # Combine passive results
+    cat "$out_dir"/*.txt | sort -u > "$out_dir/passive_subdomains.txt"
+    
+    # Active Brute-force
+    run_command "dnsx -d $TARGET_DOMAIN -w $SUBDOMAIN_WORDLIST -r $DNS_RESOLVERS -silent -o $out_dir/dnsx_brute.txt" "DNSX (Brute-force)"
+    
+    # Combine all results for the final list
+    cat "$out_dir"/*.txt | sort -u > "$out_dir/all_subdomains.txt"
+    
+    local count=$(wc -l < "$out_dir/all_subdomains.txt" | awk '{print $1}')
+    log "Found $count unique subdomains."
 }
 
-# Enhanced Subdomain Discovery with Multiple Tools
-enhanced_subdomain_discovery() {
-    local domain="$1"
-    info "=== ENHANCED SUBDOMAIN DISCOVERY ==="
-    
-    # 1. Passive enumeration with multiple tools
-    run_command "subfinder -d \"$domain\" -silent -o subfinder.txt" "SubFinder passive enumeration" "subfinder.log"
-    run_command "chaos -d \"$domain\" -silent -o chaos.txt" "Chaos passive enumeration" "chaos.log"
-    
-    # 2. DNS brute force with different approaches
-    run_command "dnsx -d \"$domain\" -w \"$DNSX_WORDLIST\" -silent -o dnsx_brute.txt" "DNS brute force" "dnsx_brute.log"
-    run_command "shuffledns -d \"$domain\" -w \"$DNSX_WORDLIST\" -r \"$DNSX_RESOLVERS\" -silent -o shuffledns.txt" "ShuffleDNS brute force" "shuffledns.log"
-    
-    # 3. Combine and deduplicate results
-    cat *.txt 2>/dev/null | sort -u | grep -E ".*$domain$" > all_subdomains.txt
-    local count=$(wc -l < all_subdomains.txt 2>/dev/null || echo 0)
-    log "Found $count unique subdomains"
-}
+phase_dns_analysis() {
+    info "=== PHASE 2: DNS ANALYSIS ==="
+    local sub_dir="$OUTPUT_DIR/subdomains"
+    local out_dir="$OUTPUT_DIR/dns"
 
-# Enhanced DNS Analysis with DNSX
-enhanced_dns_analysis() {
-    local domain="$1"
-    info "=== ENHANCED DNS ANALYSIS ==="
-    
-    if [ ! -f "all_subdomains.txt" ] || [ ! -s "all_subdomains.txt" ]; then
-        warn "No subdomains found for DNS analysis"
-        return 1
+    if [ ! -s "$sub_dir/all_subdomains.txt" ]; then
+        warn "No subdomains found for DNS analysis. Skipping."
+        return
     fi
     
-    # 1. Resolve all subdomains with multiple record types
-    run_command "cat all_subdomains.txt | dnsx -silent -a -aaaa -cname -ns -mx -txt -json -o dns_records.json" "Comprehensive DNS resolution" "dnsx_resolve.log"
-    
-    # 2. Extract IP addresses for further analysis
-    run_command "cat all_subdomains.txt | dnsx -silent -a -resp-only -o subdomain_ips.txt" "IP address extraction" "dnsx_ips.log"
-    
-    # 3. ASN information gathering
-    run_command "cat all_subdomains.txt | dnsx -silent -asn -o asn_info.txt" "ASN information gathering" "dnsx_asn.log"
-    
-    # 4. CDN detection
-    run_command "cat all_subdomains.txt | dnsx -silent -cdn -o cdn_detection.txt" "CDN detection" "dnsx_cdn.log"
+    run_command "cat $sub_dir/all_subdomains.txt | dnsx -silent -a -aaaa -cname -ns -mx -txt -json -o $out_dir/dns_records.json" "Comprehensive DNS resolution"
+    run_command "cat $out_dir/dns_records.json | jq -r '.a[]?' | sort -u > $out_dir/resolved_ips.txt" "IP address extraction"
+    run_command "cat $sub_dir/all_subdomains.txt | dnsx -silent -asn -o $out_dir/asn_info.txt" "ASN information gathering"
+    run_command "cat $sub_dir/all_subdomains.txt | dnsx -silent -cdn -o $out_dir/cdn_info.txt" "CDN detection"
+
+    log "DNS analysis complete. Results in $out_dir"
 }
 
-# Enhanced HTTP Analysis with HTTProbe and HTTpx
-enhanced_http_analysis() {
-    info "=== ENHANCED HTTP ANALYSIS ==="
+phase_http_analysis() {
+    info "=== PHASE 3: HTTP ANALYSIS ==="
+    local sub_dir="$OUTPUT_DIR/subdomains"
+    local out_dir="$OUTPUT_DIR/http"
     
-    if [ ! -f "all_subdomains.txt" ] || [ ! -s "all_subdomains.txt" ]; then
-        warn "No subdomains found for HTTP analysis"
-        return 1
+    if [ ! -s "$sub_dir/all_subdomains.txt" ]; then
+        warn "No subdomains found for HTTP analysis. Skipping."
+        return
+    fi
+
+    run_command "cat $sub_dir/all_subdomains.txt | httpx $HTTPX_FLAGS -json -o $out_dir/httpx_all.json" "Comprehensive HTTP analysis"
+    run_command "cat $out_dir/httpx_all.json | jq -r .url | sort -u > $out_dir/live_urls.txt" "Extracting live URLs"
+    run_command "cat $out_dir/live_urls.txt | grep '^https' | tlsx -silent -json -o $out_dir/tls_analysis.json" "TLS analysis for HTTPS hosts"
+
+    log "HTTP analysis complete. Results in $out_dir"
+}
+
+phase_content_discovery() {
+    info "=== PHASE 4: CONTENT DISCOVERY ==="
+    local http_dir="$OUTPUT_DIR/http"
+    local out_dir="$OUTPUT_DIR/content"
+
+    if [ ! -s "$http_dir/live_urls.txt" ]; then
+        warn "No live URLs found for content discovery. Skipping."
+        return
     fi
     
-    # 1. HTTP probing with comprehensive analysis
-    run_command "cat all_subdomains.txt | httpx -silent -status-code -content-length -title -tech-detect -web-server -cdn -json -o httpx_full.json" "Comprehensive HTTP analysis" "httpx.log"
+    run_command "cat $http_dir/live_urls.txt | katana $KATANA_FLAGS -json -o $out_dir/katana.json" "Katana content discovery"
+    run_command "gau -subs $TARGET_DOMAIN > $out_dir/gau.txt" "Gau content discovery"
     
-    # 2. Extract live URLs for further processing
-    run_command "cat httpx_full.json | jq -r '.url' | grep -v null > live_urls.txt" "Extracting live URLs" "httpx_extract.log"
+    cat $out_dir/gau.txt | sort -u > $out_dir/all_urls.txt
+    cat $out_dir/katana.json | jq -r '.url' | sort -u >> $out_dir/all_urls.txt
     
-    # 3. TLS analysis for all HTTPS hosts
-    run_command "cat live_urls.txt | grep '^https' | tlsx -silent -json -san -cn -tls-version -cipher -jarm -ja3 -o tls_analysis.json" "TLS analysis" "tlsx.log"
+    log "Content discovery complete. Results in $out_dir"
 }
 
-# Enhanced Content Discovery with Katana
-enhanced_content_discovery() {
-    info "=== ENHANCED CONTENT DISCOVERY ==="
-    
-    if [ ! -f "live_urls.txt" ] || [ ! -s "live_urls.txt" ]; then
-        warn "No live URLs found for content discovery"
-        return 1
+phase_vulnerability_scanning() {
+    info "=== PHASE 5: VULNERABILITY SCANNING ==="
+    local http_dir="$OUTPUT_DIR/http"
+    local out_dir="$OUTPUT_DIR/vulns"
+    local nuclei_templates="$HOME/nuclei-templates"
+
+    if [ ! -s "$http_dir/live_urls.txt" ]; then
+        warn "No live URLs found for vulnerability scanning. Skipping."
+        return
     fi
     
-    # 1. Crawling with Katana (depth 2, JavaScript parsing)
-    run_command "cat live_urls.txt | katana -d 2 -jc -silent -json -o katana_crawl.json" "Katana content discovery" "katana.log"
-    
-    # 2. Extract unique URLs and endpoints
-    run_command "cat katana_crawl.json | jq -r '.url' | sort -u > discovered_urls.txt" "Extracting discovered URLs" "katana_extract.log"
-}
-
-# Enhanced Vulnerability Scanning with Nuclei
-enhanced_vulnerability_scanning() {
-    info "=== ENHANCED VULNERABILITY SCANNING ==="
-    
-    if [ ! -f "live_urls.txt" ] || [ ! -s "live_urls.txt" ]; then
-        warn "No live URLs found for vulnerability scanning"
-        return 1
+    # Subdomain takeover scan
+    if [ -d "$nuclei_templates/takeovers" ]; then
+        run_command "nuclei -l $http_dir/live_urls.txt -t $nuclei_templates/takeovers/ $NUCLEI_FLAGS -o $out_dir/takeovers.txt" "Subdomain Takeover Scan"
+    else
+        warn "Nuclei takeovers templates not found. Skipping."
     fi
     
-    # 1. Quick scan for critical vulnerabilities
-    run_command "cat live_urls.txt | nuclei -silent -severity \"$NUCLEI_SEVERITY\" -rate-limit $NUCLEI_RATE_LIMIT -o nuclei_critical.txt" "Critical vulnerability scan" "nuclei_critical.log"
+    # High & Critical severity scan
+    run_command "nuclei -l $http_dir/live_urls.txt $NUCLEI_FLAGS -severity high,critical -o $out_dir/nuclei_high_critical.txt" "High/Critical vulnerability scan"
     
-    # 2. Comprehensive scan with all templates
-    run_command "cat live_urls.txt | nuclei -silent -severity low,medium,high,critical -rate-limit $NUCLEI_RATE_LIMIT -json -o nuclei_full.json" "Comprehensive vulnerability scan" "nuclei_full.log"
+    # Full scan (optional, can be noisy)
+    # run_command "nuclei -l $http_dir/live_urls.txt $NUCLEI_FLAGS -o $out_dir/nuclei_full.txt" "Full vulnerability scan"
     
-    # 3. Technology-specific scanning
-    run_command "cat live_urls.txt | nuclei -silent -tags tech -rate-limit $NUCLEI_RATE_LIMIT -o nuclei_tech.txt" "Technology detection" "nuclei_tech.log"
+    log "Vulnerability scanning complete. Results in $out_dir"
 }
 
-# Enhanced Network Scanning with Naabu
-enhanced_network_scanning() {
-    info "=== ENHANCED NETWORK SCANNING ==="
-    
-    if [ ! -f "subdomain_ips.txt" ] || [ ! -s "subdomain_ips.txt" ]; then
-        warn "No IP addresses found for network scanning"
-        return 1
+phase_network_scanning() {
+    info "=== PHASE 6: NETWORK SCANNING ==="
+    local dns_dir="$OUTPUT_DIR/dns"
+    local out_dir="$OUTPUT_DIR/network"
+
+    if [ ! -s "$dns_dir/resolved_ips.txt" ]; then
+        warn "No IP addresses found for network scanning. Skipping."
+        return
     fi
     
-    # 1. Top ports scan
-    run_command "cat subdomain_ips.txt | naabu -silent -top-ports 1000 -o naabu_top_ports.txt" "Top ports scan" "naabu_top.log"
-    
-    # 2. Full port scan for critical hosts
-    run_command "cat subdomain_ips.txt | head -10 | naabu -silent -p- -o naabu_full_ports.txt" "Full port scan for critical hosts" "naabu_full.log"
+    run_command "cat $dns_dir/resolved_ips.txt | naabu $NAABU_FLAGS -o $out_dir/naabu_top_ports.txt" "Top ports scan"
+
+    # Full port scan on a small subset of IPs
+    # run_command "cat $dns_dir/resolved_ips.txt | head -10 | naabu -p- -silent -o $out_dir/naabu_full_scan.txt" "Full port scan (Top 10 IPs)"
+
+    log "Network scanning complete. Results in $out_dir"
 }
 
-# Enhanced ASN and Network Mapping
-enhanced_asn_mapping() {
-    local domain="$1"
-    info "=== ENHANCED ASN MAPPING ==="
+phase_generate_report() {
+    info "=== PHASE 7: GENERATING REPORT ==="
+    local report_file="$OUTPUT_DIR/report/recon_report.md"
     
-    # 1. ASN discovery
-    run_command "asnmap -d \"$domain\" -silent -json -o asn_mapping.json" "ASN mapping" "asnmap.log"
-    
-    # 2. Extract CIDR ranges
-    run_command "cat asn_mapping.json | jq -r '.as_range[]' | sort -u > cidr_ranges.txt" "Extracting CIDR ranges" "asnmap_extract.log"
-    
-    # 3. Expand CIDR ranges for scanning
-    if [ -s "cidr_ranges.txt" ]; then
-        run_command "cat cidr_ranges.txt | mapcidr -o expanded_ips.txt" "Expanding CIDR ranges" "mapcidr.log"
-    fi
-}
+    # --- GATHERING DATA ---
+    local sub_count=$(wc -l < "$OUTPUT_DIR/subdomains/all_subdomains.txt" 2>/dev/null | awk '{print $1}')
+    local live_count=$(wc -l < "$OUTPUT_DIR/http/live_urls.txt" 2>/dev/null | awk '{print $1}')
+    local port_count=$(wc -l < "$OUTPUT_DIR/network/naabu_top_ports.txt" 2>/dev/null | awk '{print $1}')
+    local vuln_count=$(wc -l < "$OUTPUT_DIR/vulns/nuclei_high_critical.txt" 2>/dev/null | awk '{print $1}')
 
-# Enhanced ClOUD and CDN Detection
-enhanced_cloud_detection() {
-    info "=== ENHANCED CLOUD DETECTION ==="
-    
-    if [ ! -f "subdomain_ips.txt" ] || [ ! -s "subdomain_ips.txt" ]; then
-        warn "No IP addresses found for cloud detection"
-        return 1
-    fi
-    
-    # 1. CDN detection
-    run_command "cat subdomain_ips.txt | cdncheck -silent -json -o cdn_detection.json" "CDN detection" "cdncheck.log"
-    
-    # 2. Cloud provider detection
-    run_command "cat subdomain_ips.txt | cdncheck -silent -cloud -o cloud_providers.txt" "Cloud provider detection" "cdncheck_cloud.log"
-}
+    # --- REPORT HEADER ---
+    {
+        echo "# Reconnaissance Report for $TARGET_DOMAIN"
+        echo "Generated on: $(date)"
+        echo "---"
+        echo "## Executive Summary"
+        echo "- **Target Domain:** \`$TARGET_DOMAIN\`"
+        echo "- **Subdomains Discovered:** $sub_count"
+        echo "- **Live Web Hosts Found:** $live_count"
+        echo "- **Open Ports Found (Top 1000):** $port_count"
+        echo "- **High/Critical Vulnerabilities:** $vuln_count"
+        echo ""
+    } > "$report_file"
 
-# Generate Comprehensive Report
-generate_comprehensive_report() {
-    local domain="$1"
-    info "Generating comprehensive report..."
-    
-    local report_file="comprehensive_report_$(date +%Y%m%d_%H%M%S).md"
-    
-    local subdomain_count=$(wc -l < all_subdomains.txt 2>/dev/null || echo 0)
-    local live_count=$(wc -l < live_urls.txt 2>/dev/null || echo 0)
-    local vuln_count=$(wc -l < nuclei_critical.txt 2>/dev/null || echo 0)
-    local ip_count=$(wc -l < subdomain_ips.txt 2>/dev/null || echo 0)
-    
-    cat > "$report_file" << EOF
-# Comprehensive Reconnaissance Report
-## Target: $domain
-## Generated: $(date)
-
-## Executive Summary
-- **Subdomains Discovered**: $subdomain_count
-- **Live Hosts**: $live_count  
-- **IP Addresses**: $ip_count
-- **Critical Vulnerabilities**: $vuln_count
-
-## Discovery Overview
-
-### Subdomain Sources
-- SubFinder: $(wc -l < subfinder.txt 2>/dev/null || echo 0)
-- Chaos: $(wc -l < chaos.txt 2>/dev/null || echo 0)
-- DNS Brute Force: $(wc -l < dnsx_brute.txt 2>/dev/null || echo 0)
-
-### Top Live Services
-\`\`\`
-$(head -5 live_urls.txt 2>/dev/null || echo "No live services found")
-\`\`\`
-
-### Critical Vulnerabilities
-\`\`\`
-$(head -3 nuclei_critical.txt 2>/dev/null || echo "No critical vulnerabilities found")
-\`\`\`
-
-## Security Recommendations
-
-1. **Immediate Action Required**
-   - Address critical vulnerabilities identified by Nuclei
-   - Review exposed services and unnecessary open ports
-
-2. **Infrastructure Hardening**
-   - Implement proper CDN/WAF configuration
-   - Review DNS records and remove unnecessary entries
-   - Ensure proper TLS configuration across all services
-
-3. **Monitoring & Maintenance**
-   - Implement continuous monitoring for new subdomains
-   - Regular vulnerability scanning schedule
-   - DNS security monitoring
-
-## Detailed Findings
-
-### DNS Analysis
-- Total DNS records: $(wc -l < all_subdomains.txt 2>/dev/null || echo 0)
-- Unique IP addresses: $ip_count
-
-### HTTP Analysis
-- Live web services: $live_count
-- Technologies detected: $(cat httpx_full.json 2>/dev/null | jq -r '.tech_detect' | grep -v null | sort -u | wc -l)
-
-### Network Exposure
-- Open ports found: $(wc -l < naabu_top_ports.txt 2>/dev/null || echo 0)
-- Services exposed: $(cat naabu_top_ports.txt 2>/dev/null | cut -d':' -f2 | sort -u | wc -l)
-
-## Appendices
-
-### Tools Used
-- Subdomain Discovery: SubFinder, Chaos, DNSx, ShuffleDNS
-- HTTP Analysis: HTTPx, TLSx
-- Content Discovery: Katana  
-- Vulnerability Scanning: Nuclei
-- Network Scanning: Naabu
-- Infrastructure Mapping: ASNmap, CDNcheck
-
-### Scan Configuration
-- Threads: $THREADS
-- Timeout: $TIMEOUT seconds
-- Rate Limit: $NUCLEI_RATE_LIMIT requests/minute
-
-EOF
+    # --- APPENDING FINDINGS ---
+    for f in "$OUTPUT_DIR/vulns/nuclei_high_critical.txt" "$OUTPUT_DIR/subdomains/all_subdomains.txt" "$OUTPUT_DIR/http/live_urls.txt" "$OUTPUT_DIR/network/naabu_top_ports.txt"; do
+        local filename=$(basename "$f")
+        local count=$(wc -l < "$f" 2>/dev/null | awk '{print $1}')
+        if [ -s "$f" ]; then
+            {
+                echo "## $(echo $filename | sed 's/_/ /g' | awk '{for(i=1;i<=NF;i++)sub(/./,toupper(substr($i,1,1)),$i)}1') ($count)"
+                echo '```'
+                cat "$f"
+                echo '```'
+                echo ""
+            } >> "$report_file"
+        fi
+    done
 
     log "Report generated: $report_file"
 }
 
-# Main execution flow
+
+# --- MAIN EXECUTION FLOW ---
 main() {
-    local domain="$1"
     START_TIME=$(date +%s)
-    
-    setup_directories
-    setup_dnsx_resolvers
+    log "Ultimate Reconnaissance Script v5.1"
+    info "Starting scan for target: $TARGET_DOMAIN"
     
     if ! check_required_tools; then
         error "Required tools missing. Exiting."
         exit 1
     fi
-    
-    info "Starting comprehensive reconnaissance on: $domain"
-    
-    # Phase 1: Discovery
-    enhanced_subdomain_discovery "$domain"
-    [ "$INTERRUPTED" = true ] && return 1
-    
-    # Phase 2: Analysis
-    enhanced_dns_analysis "$domain"
-    enhanced_asn_mapping "$domain"
-    [ "$INTERRUPTED" = true ] && return 1
-    
-    # Phase 3: HTTP Analysis
-    enhanced_http_analysis
-    enhanced_cloud_detection
-    [ "$INTERRUPTED" = true ] && return 1
-    
-    # Phase 4: Deep Inspection
-    enhanced_content_discovery
-    enhanced_vulnerability_scanning
-    enhanced_network_scanning
-    [ "$INTERRUPTED" = true ] && return 1
-    
-    # Phase 5: Reporting
-    generate_comprehensive_report "$domain"
-    
+
+    setup_directories
+
+    # Execute reconnaissance phases
+    phase_subdomain_discovery
+    phase_dns_analysis
+    phase_http_analysis
+    phase_content_discovery
+    phase_vulnerability_scanning
+    phase_network_scanning
+    phase_generate_report
+
     local duration=$(( $(date +%s) - START_TIME ))
-    info "Reconnaissance completed in $duration seconds"
-    info "Results saved in: $OUTPUT_DIR"
+    log "Reconnaissance complete in $duration seconds."
+    info "All results saved in: $OUTPUT_DIR"
 }
 
-# Execute main function
-main "$TARGET_DOMAIN"
+main "$@"
